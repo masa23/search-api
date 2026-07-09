@@ -1,6 +1,7 @@
 Rakuten:
   ApplicationID: ""
-  ApplicationSecret: ""
+  AccessKey: ""
+  HTTPReferer: ""
   AffiliateID: ""
 Amazon:
   AssociateTag: ""
