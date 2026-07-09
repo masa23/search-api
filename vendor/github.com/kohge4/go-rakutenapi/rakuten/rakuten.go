@@ -11,17 +11,18 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"strings"
 
 	"github.com/google/go-querystring/query"
 	"golang.org/x/oauth2"
 )
 
 const (
-	defaultBaseURL   = "https://app.rakuten.co.jp/services/api/"
+	defaultBaseURL   = "https://openapi.rakuten.co.jp/ichibams/api/"
 	defaultUserAgent = "rws"
 )
 
-// test URL = https://app.rakuten.co.jp/services/api/IchibaItem/Search/20170706?applicationId=1058291654304154113&keyword=suchmos
+// test URL = https://openapi.rakuten.co.jp/ichibams/api/IchibaItem/Search/20260701?applicationId=1058291654304154113&keyword=suchmos
 
 // Client is
 type Client struct {
@@ -29,6 +30,8 @@ type Client struct {
 	BaseURL       *url.URL
 	UserAgent     string
 	ApplicationID string
+	AccessKey     string
+	HTTPReferer   string
 	AffiliateID   string
 	Authenticator Authenticator
 	OAuthToken    *oauth2.Token
@@ -49,9 +52,9 @@ type service struct {
 }
 
 type DefaultOptions struct {
-	ApplicationID     string `url:"applicationId,omitempty"`
-	AffiliateID       string `url:"affiliateId,omitempty"`
-	ApplicationSecret string `url:"applicationSecret,omitempty"`
+	ApplicationID string `url:"applicationId,omitempty"`
+	AccessKey     string `url:"accessKey,omitempty"`
+	AffiliateID   string `url:"affiliateId,omitempty"`
 }
 
 type DefaultTokenOptions struct {
@@ -61,6 +64,14 @@ type DefaultTokenOptions struct {
 
 // NewClient is
 func NewClient(httpClient *http.Client, applicationID string, affiliateID string) *Client {
+	return NewClientWithAccessKeyAndReferer(httpClient, applicationID, "", affiliateID, "")
+}
+
+func NewClientWithAccessKey(httpClient *http.Client, applicationID string, accessKey string, affiliateID string) *Client {
+	return NewClientWithAccessKeyAndReferer(httpClient, applicationID, accessKey, affiliateID, "")
+}
+
+func NewClientWithAccessKeyAndReferer(httpClient *http.Client, applicationID string, accessKey string, affiliateID string, httpReferer string) *Client {
 	if httpClient == nil {
 		httpClient = http.DefaultClient
 	}
@@ -72,6 +83,8 @@ func NewClient(httpClient *http.Client, applicationID string, affiliateID string
 		UserAgent:     defaultUserAgent,
 		BaseURL:       baseURL,
 		ApplicationID: applicationID,
+		AccessKey:     accessKey,
+		HTTPReferer:   httpReferer,
 		AffiliateID:   affiliateID,
 	}
 	c.common.client = c
@@ -100,6 +113,7 @@ func (c *Client) NewRequest(method, urlSuffix string, urlParam interface{}, body
 	} else {
 		dOpt = DefaultOptions{
 			ApplicationID: c.ApplicationID,
+			AccessKey:     c.AccessKey,
 			AffiliateID:   c.AffiliateID,
 		}
 	}
@@ -131,6 +145,13 @@ func (c *Client) NewRequest(method, urlSuffix string, urlParam interface{}, body
 
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.HTTPReferer != "" {
+		req.Header.Set("Referer", c.HTTPReferer)
+		req.Header.Set("Referrer", c.HTTPReferer)
+		if origin := originFromURL(c.HTTPReferer); origin != "" {
+			req.Header.Set("Origin", origin)
+		}
 	}
 	return req, nil
 }
@@ -224,29 +245,27 @@ type Error struct {
 
 // ErrorResponse reports one or more errors caused by an API request.
 type ErrorResponse struct {
-	Response *http.Response
-	Errors   []Error `json:"errors"`
+	Response         *http.Response
+	Errors           []Error `json:"errors"`
+	ErrorCode        string  `json:"error"`
+	ErrorDescription string  `json:"error_description"`
+	Body             string  `json:"-"`
 }
 
 func (r *ErrorResponse) Error() string {
-	return fmt.Sprintf("%v %v: %d %+v",
-		r.Response.Request.Method,
-		r.Response.Request.URL,
-		r.Response.StatusCode,
-		r.Errors)
+	return formatAPIError(r.Response, r.ErrorCode, r.ErrorDescription, r.Body, r.Errors)
 }
 
 type errorMessageResponse struct {
-	Response *http.Response
-	Message  string `json:"message"`
+	Response         *http.Response
+	Message          string `json:"message"`
+	ErrorCode        string `json:"error"`
+	ErrorDescription string `json:"error_description"`
+	Body             string `json:"-"`
 }
 
 func (e *errorMessageResponse) Error() string {
-	return fmt.Sprintf("%v %v: %d %s",
-		e.Response.Request.Method,
-		e.Response.Request.URL,
-		e.Response.StatusCode,
-		e.Message)
+	return formatAPIError(e.Response, e.ErrorCode, firstNonEmpty(e.ErrorDescription, e.Message), e.Body, nil)
 }
 
 // UnauthorizedError occurs when server denied the request.
@@ -269,26 +288,99 @@ func CheckResponse(r *http.Response) error {
 	}
 
 	data, err := ioutil.ReadAll(r.Body)
+	body := strings.TrimSpace(string(data))
+	errorCode, errorDescription := parseRakutenErrorBody(data)
 
 	switch r.StatusCode {
 	case http.StatusUnauthorized:
-		return &UnauthorizedError{
-			Response: r,
-			Message:  string(data),
-		}
-	case http.StatusTooManyRequests:
-		errorMessageResponse := &TooManyRequestsError{Response: r}
+		errorMessageResponse := &UnauthorizedError{Response: r, Body: body}
 		if err == nil && data != nil {
 			json.Unmarshal(data, errorMessageResponse)
 		}
+		applyParsedError(&errorMessageResponse.ErrorCode, &errorMessageResponse.ErrorDescription, errorCode, errorDescription)
+		return errorMessageResponse
+	case http.StatusTooManyRequests:
+		errorMessageResponse := &TooManyRequestsError{Response: r, Body: body}
+		if err == nil && data != nil {
+			json.Unmarshal(data, errorMessageResponse)
+		}
+		applyParsedError(&errorMessageResponse.ErrorCode, &errorMessageResponse.ErrorDescription, errorCode, errorDescription)
 		return errorMessageResponse
 	default:
-		errorResponse := &ErrorResponse{Response: r}
+		errorResponse := &ErrorResponse{Response: r, Body: body}
 		if err == nil && data != nil {
 			json.Unmarshal(data, errorResponse)
 		}
+		applyParsedError(&errorResponse.ErrorCode, &errorResponse.ErrorDescription, errorCode, errorDescription)
 		return errorResponse
 	}
+}
+
+func parseRakutenErrorBody(data []byte) (string, string) {
+	var errorBody struct {
+		Error            string `json:"error"`
+		ErrorDescription string `json:"error_description"`
+		Errors           struct {
+			ErrorCode    interface{} `json:"errorCode"`
+			ErrorMessage string      `json:"errorMessage"`
+		} `json:"errors"`
+	}
+	if err := json.Unmarshal(data, &errorBody); err != nil {
+		return "", ""
+	}
+	if errorBody.Error != "" || errorBody.ErrorDescription != "" {
+		return errorBody.Error, errorBody.ErrorDescription
+	}
+	if errorBody.Errors.ErrorMessage != "" {
+		code := ""
+		if errorBody.Errors.ErrorCode != nil {
+			code = fmt.Sprint(errorBody.Errors.ErrorCode)
+		}
+		return code, errorBody.Errors.ErrorMessage
+	}
+	return "", ""
+}
+
+func applyParsedError(code *string, description *string, parsedCode string, parsedDescription string) {
+	if *code == "" {
+		*code = parsedCode
+	}
+	if *description == "" {
+		*description = parsedDescription
+	}
+}
+
+func formatAPIError(resp *http.Response, code string, description string, body string, errors []Error) string {
+	method, urlStr, statusCode := responseSummary(resp)
+	message := strings.TrimSpace(firstNonEmpty(description, body))
+	if code != "" && message != "" {
+		message = code + ": " + message
+	} else if code != "" {
+		message = code
+	}
+	if message == "" && len(errors) > 0 {
+		message = fmt.Sprintf("%+v", errors)
+	}
+	return fmt.Sprintf("%v %v: %d %s", method, urlStr, statusCode, message)
+}
+
+func responseSummary(resp *http.Response) (string, string, int) {
+	if resp == nil {
+		return "", "", 0
+	}
+	if resp.Request == nil {
+		return "", "", resp.StatusCode
+	}
+	return resp.Request.Method, redactedURL(resp.Request.URL), resp.StatusCode
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 type Transport struct {
@@ -306,10 +398,38 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 
-	log.Printf("%d\t%s\t%s\n", res.StatusCode, req.Method, req.URL.String())
+	log.Printf("%d\t%s\t%s\treferer=%t\treferrer=%t\torigin=%t\n",
+		res.StatusCode,
+		req.Method,
+		redactedURL(req.URL),
+		req.Header.Get("Referer") != "",
+		req.Header.Get("Referrer") != "",
+		req.Header.Get("Origin") != "",
+	)
 
 	return res, nil
 
+}
+
+func redactedURL(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	redacted := *u
+	q := redacted.Query()
+	if q.Has("accessKey") {
+		q.Set("accessKey", "[REDACTED]")
+		redacted.RawQuery = q.Encode()
+	}
+	return redacted.String()
+}
+
+func originFromURL(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host
 }
 
 // Client returns an *http.Client that makes requests.

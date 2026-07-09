@@ -34,9 +34,10 @@ func (a *AmazonConfig) UnmarshalYAML(unmarshal func(interface{}) error) error {
 }
 
 type RakutenConfig struct {
-	ApplicationID     string `yaml:"ApplicationID"`
-	ApplicationSecret string `yaml:"ApplicationSecret"`
-	AffiliateID       string `yaml:"AffiliateID"`
+	ApplicationID string `yaml:"ApplicationID"`
+	AccessKey     string `yaml:"AccessKey"`
+	HTTPReferer   string `yaml:"HTTPReferer"`
+	AffiliateID   string `yaml:"AffiliateID"`
 }
 
 func (r *RakutenConfig) UnmarshalYAML(unmarshal func(interface{}) error) error {
@@ -47,7 +48,8 @@ func (r *RakutenConfig) UnmarshalYAML(unmarshal func(interface{}) error) error {
 	}
 
 	r.ApplicationID = getEnvOrDefault("RAKUTEN_APPLICATION_ID", raw.ApplicationID)
-	r.ApplicationSecret = getEnvOrDefault("RAKUTEN_APPLICATION_SECRET", raw.ApplicationSecret)
+	r.AccessKey = getEnvOrDefault("RAKUTEN_ACCESS_KEY", raw.AccessKey)
+	r.HTTPReferer = getEnvOrDefault("RAKUTEN_HTTP_REFERRER", getEnvOrDefault("RAKUTEN_HTTP_REFERER", raw.HTTPReferer))
 	r.AffiliateID = getEnvOrDefault("RAKUTEN_AFFILIATE_ID", raw.AffiliateID)
 	return nil
 }

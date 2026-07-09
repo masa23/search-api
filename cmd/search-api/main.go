@@ -132,11 +132,18 @@ func amazonSearch(c echo.Context) error {
 	return c.JSON(http.StatusOK, result)
 }
 
-func rakutenItemSearch(s *SearchRequest) (*rakuten.IchibaItemResponse, error) {
+func rakutenItemSearch(s *SearchRequest, httpReferer string) (*rakuten.IchibaItemResponse, error) {
+	if conf.Rakuten.AccessKey == "" {
+		return nil, errors.New("rakuten accessKey is required; set Rakuten.AccessKey or RAKUTEN_ACCESS_KEY")
+	}
+	if httpReferer == "" {
+		return nil, errors.New("rakuten HTTP referer is required; set Rakuten.HTTPReferer or RAKUTEN_HTTP_REFERER")
+	}
+
 	ctx := context.Background()
 	tp := rakuten.Transport{}
 
-	client := rakuten.NewClient(tp.Client(), conf.Rakuten.ApplicationID, conf.Rakuten.AffiliateID)
+	client := rakuten.NewClientWithAccessKeyAndReferer(tp.Client(), conf.Rakuten.ApplicationID, conf.Rakuten.AccessKey, conf.Rakuten.AffiliateID, httpReferer)
 
 	sOptions := &rakuten.IchibaItemSearchParams{
 		Keyword:  s.Keyword,
@@ -171,8 +178,17 @@ func rakutenSearch(c echo.Context) error {
 		return c.JSON(http.StatusBadRequest, err.Error())
 	}
 
-	result, err := rakutenItemSearch(searchRequest)
+	httpReferer := conf.Rakuten.HTTPReferer
+	if httpReferer == "" {
+		httpReferer = c.Request().Header.Get("Referer")
+	}
+	if httpReferer == "" {
+		httpReferer = c.Request().Header.Get("Origin")
+	}
+
+	result, err := rakutenItemSearch(searchRequest, httpReferer)
 	if err != nil {
+		log.Printf("rakuten search failed: %v", err)
 		return c.JSON(http.StatusInternalServerError, err.Error())
 	}
 

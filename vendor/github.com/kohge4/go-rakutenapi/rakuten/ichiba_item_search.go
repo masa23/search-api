@@ -80,7 +80,7 @@ type ItemContent struct {
 	CreditCardFlag     int     `json:"creditCardFlag"`
 	ReviewAverage      float64 `json:"reviewAverage"`
 	ShipOverseasArea   string  `json:"shipOverseasArea"`
-	GenreID            string  `json:"genreId"`
+	GenreID            int64   `json:"genreId"`
 	PointRateStartTime string  `json:"pointRateStartTime"`
 	ItemURL            string  `json:"itemUrl"`
 }
@@ -104,7 +104,7 @@ type IchibaItemResponse struct {
 }
 
 func (s *IchibaService) Search(ctx context.Context, opt *IchibaItemSearchParams) (*IchibaItemResponse, *Response, error) {
-	urlSuffix := fmt.Sprintf("IchibaItem/Search/20170706?")
+	urlSuffix := fmt.Sprintf("IchibaItem/Search/20260701?")
 
 	req, err := s.client.NewRequest("GET", urlSuffix, opt, nil)
 	if err != nil {
